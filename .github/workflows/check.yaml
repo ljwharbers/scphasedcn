@@ -23,7 +23,7 @@ jobs:
     # checks across the R and Python halves (not path-filtered: a change to either side can break them)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: R and Python versions match the ref (release tag = X.Y.Z, else a development version)
         run: bash tools/check_versions.sh
       - name: the R and Python copies of the bundled centromere table are identical
@@ -35,8 +35,8 @@ jobs:
     # ruff on the Python extractor with the rules of the [tool.ruff] table in python/pyproject.toml (not path-filtered)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: ruff check python
@@ -59,11 +59,11 @@ jobs:
       io: ${{ steps.filter.outputs.io }}
       site: ${{ steps.filter.outputs.site }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: filter
         # scheduled and manual runs run every job (no filter)
         if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
-        uses: dorny/paths-filter@v3
+        uses: dorny/paths-filter@v4
         with:
           filters: |
             r:
@@ -106,8 +106,8 @@ jobs:
           ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
           fromJSON('["3.10", "3.11", "3.12", "3.13"]') || fromJSON('["3.10", "3.12"]') }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
       - run: pip install "./python[test]"
@@ -130,8 +130,8 @@ jobs:
     env:
       GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install "./python[test]"
@@ -179,7 +179,7 @@ jobs:
       OPENBLAS_NUM_THREADS: 1
       R_DATATABLE_NUM_THREADS: 1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: r-lib/actions/setup-pandoc@v2
       - uses: r-lib/actions/setup-r@v2
         with:
@@ -208,7 +208,7 @@ jobs:
     env:
       GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: r-lib/actions/setup-r@v2
         with:
           use-public-rspm: true

@@ -1,5 +1,14 @@
 # scphasedcn (development version)
 
+* **cDNA allelic support of tumour-mode clone events (opt-in).** New `cdna_support()` and `call_scn.R --cdna`
+  (writes `cdna_support.tsv`; without the flag nothing changes) test each allelic clone event (at least 10 Mb) in the
+  cDNA alleles of the same nuclei: the carriers' cDNA haplotype fraction on units oriented by their DNA, minus the
+  comparison cells', against fixed-size tiles (10 / 20 / 50 Mb) of genome where every clone is neutral,
+  leave-one-chromosome-out, with outcomes supported / not supported / no power and the realised false-support rate per
+  tile class. The extractor commands `scphasedcn alleles-cdna` and `merge-cdna` restore the cDNA allele layer
+  (`alleles_cdna.h5ad`, `cdna_votes.tsv.gz`: one vote per cell x UMI x unit) that was removed before 0.1.0;
+  `--umi-tag` is required. DNA outputs are unchanged.
+
 * **Normal mode: depth-based LOH labels and a window gain rule are the new defaults.** Upgrading changes the per-cell
   labels, gains and events; scores, thresholds, null cells and pooled calls are unchanged, and so is tumour mode.
   * **LOH labels** (`caller_normal()` `loh_label = "z"`, `loh_label_q = 0.80`). Loss (1:0) and CN-LOH (2:0) share their

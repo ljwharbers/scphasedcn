@@ -35,6 +35,7 @@ both). `read_scphasedcn(out)` reads a written run back.
 | `NOTES.md` | the run notes (inputs, steps, run time, package version) |
 | `result.rds` | the object without the large `scores` / `features` tables |
 | `scores.tsv.gz`, `features.tsv.gz` | optional (`write_scores`, `write_features`; large) |
+| `cdna_support.tsv` | tumour mode with `call_scn.R --cdna`: cDNA allelic support of the clone events (`cdna_support()`, [below](#cdna-support-of-clone-events-tumour-mode-opt-in)) |
 
 ## Calls
 
@@ -359,6 +360,40 @@ named in the run notes: its depth scale is not determined by the data, and its s
 `assignments.tsv`: per cell the likelihood-best clone, its `posterior`, the margin to the second clone, whether the cell
 looks like a doublet of two clones (`doublet_like`, `pair`, `p_mix`), and `confident` (posterior >= 0.9, not
 doublet-like).
+
+## cDNA support of clone events (tumour mode, opt-in)
+
+`cdna_support(result, dir, cdna)` (command line: `call_scn.R --cdna <alleles_cdna.h5ad>`, which writes
+`cdna_support.tsv` next to `clone_segments.tsv` and adds a run-notes line with the realised null rate) tests each
+allelic clone event in the cDNA alleles of the same nuclei (extractor commands `alleles-cdna` / `merge-cdna`, see the
+inputs vignette). Without the flag nothing changes.
+
+What is tested. Events: the non-neutral clone segments with an allelic expectation (state `a:b` with `a != b`) on the
+autosomes, at least 10 Mb (`min_size`); identical segments of several clones are one event. Carriers: the confident,
+non-doublet cells of the carrying clone(s); comparison: the reference pool (else the normal clone, else the clones
+balanced over the event). Units are phase sets capped at 100 kb, oriented to the carriers' DNA major haplotype. The
+statistic is the carriers' cDNA fraction of that haplotype (`f_cdna_carriers`) minus the comparison cells' fraction on
+the same units (`f_cdna_comparison`), one vote per UMI per unit.
+
+The null. The same statistic on non-overlapping tiles of 10, 20 and 50 Mb (`null_sizes`) where every clone is neutral,
+leave-one-chromosome-out: tiles on the event's chromosome are never in its null. An event uses the largest class not
+longer than itself that has at least `min_null` (100) usable tiles, else the next smaller one (`null_size`, `null_n`;
+`p_min` = 1 / (`null_n` + 1) is the smallest attainable p). Shorter tiles have a wider null than the event's own
+sampling spread, so this is conservative; same-length tiles of a long event would be too few for p to reach `alpha`.
+Labels are not permuted (carriers and comparison cells differ in expression genome-wide, which a permutation null
+ignores). `null_rates` gives the realised false-support rate per class: every tile scored against the tiles of the other
+chromosomes, with the number of tiles behind it; a class with fewer than 100 tiles is flagged `established = FALSE`.
+
+Outcomes (`outcome`, `reason`): `supported` (p <= `alpha`, 0.05); `not supported`; `no power` when the null is too
+small (fewer than `min_null` tiles even at 10 Mb), the carriers have fewer than `min_umi` (50) UMIs on the event, or the
+shift the DNA predicts (`expected_shift`, the carriers' DNA haplotype fraction minus 0.5) is below the shift the
+event's null detects with 80 % power (`min_shift`). `min_shift` is an upper bound of the power: cDNA shifts are
+attenuated (gains more than losses) and the DNA fraction is measured on units its own DNA oriented. CN-LOH events are
+`provisional`. A strongly monoallelic locus expressed in the comparison cells (e.g. an immunoglobulin locus in B cells)
+can shift `f_cdna_comparison` on one segment, which is why both fractions are reported. Not tested: expression dosage,
+normal mode, per-cell support. `orient_exclude_carriers = TRUE` orients each half of the carriers by the other half's
+DNA. Without `cdna_votes.tsv.gz` next to the h5ad the SNP-level UMI counts are used (a UMI covering k SNPs of a unit
+counts k times; a note says so).
 
 ## The object
 

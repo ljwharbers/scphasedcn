@@ -116,6 +116,7 @@ reference:
       - control_regions
       - clone_ari
       - clone_ami
+      - cdna_support
   - title: MEDICC2 export
     desc: >
       Common pieces of the clones, oriented clone states and per-cell states for MEDICC2 trees.

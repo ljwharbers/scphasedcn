@@ -1,4 +1,4 @@
-"""scphasedcn command line: run | extract | merge | select-hets | hybrid-phase | index-check.
+"""scphasedcn command line: run | extract | merge | select-hets | hybrid-phase | index-check | alleles-cdna | merge-cdna.
 
 `scphasedcn run` extracts one sample (all chromosomes, then merge) into the directory the scphasedcn R package reads; `extract` (one
 chromosome) + `merge` do the same as separate steps, e.g. one cluster job per chromosome."""
@@ -529,6 +529,96 @@ def cmd_hybrid_phase(a):
     return 0
 
 
+# ----------------------------------------------------------------------------------------------- alleles-cdna
+def cmd_alleles_cdna(a):
+    """UMI-collapsed allele counts and per-UMI haplotype votes from the cDNA genome BAM (one chromosome), written to
+    <out>/partials_cdna/<chrom>/ (then `merge-cdna`). See scphasedcn.cdna."""
+    import pandas as pd
+    from .alleles import check_vcf, load_snps, AlleleAccumulator
+    from .cdna import (scan_cdna, collapse_umis, allele_matrices, unit_votes, read_rna2atac, PARTIAL_FILES,
+                       VOTE_COLUMNS)
+    from .writers import save_csr_dict, write_json, write_done, file_fingerprint, cells_digest, DONE_FORMAT
+
+    t0 = time.time()
+    _check_binsize(a.binsize)
+    if not a.umi_tag:
+        raise SystemExit("--umi-tag must name the UMI tag of the cDNA BAM (e.g. UB for corrected, UR for raw UMIs)")
+    for k in ("bam", "snps", "barcodes", "barcode_map"):
+        v = getattr(a, k)
+        if v and not Path(v).exists():
+            raise SystemExit(f"--{k.replace('_', '-')} not found: {v}")
+    require_index(a.bam, a.index, allow_stale=a.allow_stale_index)
+    cells, space = translate_barcodes(read_barcodes(a.barcodes), a.barcode_map, log=_log)
+    if space != "atac":
+        _log(f"whitelist translated {space} via {a.barcode_map}: {len(cells)} cells")
+    refs = _bam_references(a.bam, a.index)
+    if a.chrom not in refs:
+        raise SystemExit(f"{a.chrom} is not a reference of the cDNA BAM {a.bam}")
+    vcf_sample, warns = check_vcf(a.snps, [a.chrom], sample=a.vcf_sample, reference_names=list(refs))
+    for w in warns:
+        _log("warning:", w)
+    snps = load_snps(a.snps, a.chrom, phased=a.phased, sample=vcf_sample)
+    n_ph = int((snps.hap_of_alt > 0).sum())
+    _log(f"scphasedcn {__version__} alleles-cdna {a.chrom}: {len(cells)} cells, {len(snps)} SNPs ({n_ph} phased) from "
+         f"{a.snps}, UMI tag {a.umi_tag}, barcode tag {a.cb_tag}")
+    if snps.n_phased_gt:
+        _log(f"warning: {snps.n_phased_gt} SNPs on {a.chrom} have a phased genotype but --phased was not given: no "
+             f"haplotype votes")
+    acc = AlleleAccumulator(snps, min_bq=a.min_bq)
+    rna2atac = read_rna2atac(a.barcode_map)
+    obs, ctr = scan_cdna(a.bam, a.chrom, cells, acc, rna2atac, umi_tag=a.umi_tag, cb_tag=a.cb_tag,
+                         min_mapq=a.min_mapq, index_filename=a.index)
+    n_tagged = ctr["n_reads"] - ctr["n_skipped_flag"] - ctr["n_mapq_fail"] - ctr["n_no_cb"]
+    if n_tagged > 0 and ctr["n_no_umi"] == n_tagged:
+        raise SystemExit(f"alleles-cdna {a.chrom}: none of the {n_tagged} passing reads with a {a.cb_tag} tag has a "
+                         f"{a.umi_tag} tag: is it the UMI tag of this BAM (corrected UMIs are often UB, raw UR)?")
+    if ctr["n_no_umi"]:
+        _log(f"warning: {ctr['n_no_umi']} passing reads without a {a.umi_tag} tag (or an empty one) were skipped")
+    mapped = ctr["n_mapped_direct"] + ctr["n_mapped_via_map"]
+    if mapped == 0 and n_tagged > ctr["n_no_umi"]:
+        _log(f"WARNING: no read's {a.cb_tag} matched a listed cell" + ("" if a.barcode_map else
+             " (a cDNA BAM's barcodes are usually GEX barcodes: give the --barcode-map of the DNA cells)"))
+    cu, uu, su, call = collapse_umis(obs["cell"], obs["umi"], obs["snp"], obs["allele"])
+    del obs
+    al = allele_matrices(cu, su, call, len(cells), len(snps))
+    votes = unit_votes(cu, uu, su, call, snps, a.binsize)
+    votes.insert(1, "chrom", a.chrom)
+    votes["cell"] = np.asarray(cells, dtype=object)[votes["cell"].to_numpy()] if len(votes) else pd.Series(dtype=str)
+    votes = votes[VOTE_COLUMNS]
+    pdir = Path(a.out) / "partials_cdna" / a.chrom
+    pdir.mkdir(parents=True, exist_ok=True)
+    (pdir / "DONE").unlink(missing_ok=True)
+    save_csr_dict(pdir / "alleles.npz", al)
+    sdf = snps.frame(); sdf["n_other"] = acc.n_other; sdf["n_lowbq"] = acc.n_lowbq
+    sdf.to_csv(pdir / "snps.tsv", sep="\t")
+    votes.to_csv(pdir / "votes.tsv", sep="\t", index=False)
+    with open(pdir / "cells.txt", "w") as fh:
+        fh.write("\n".join(cells) + "\n")
+    counts = dict(ctr, n_umi_snp_calls=int(len(cu)), n_umi_votes=int(votes.nA.sum() + votes.nB.sum()))
+    params = {"version": __version__, "bam": a.bam, "snps": a.snps, "phased": bool(a.phased), "vcf_sample": vcf_sample,
+              "barcodes": a.barcodes, "barcode_space": space, "barcode_map": a.barcode_map, "chrom": a.chrom,
+              "cb_tag": a.cb_tag, "umi_tag": a.umi_tag, "binsize": a.binsize, "min_mapq": a.min_mapq,
+              "min_bq": a.min_bq, "counts": counts, "seconds": round(time.time() - t0, 1), "command": " ".join(sys.argv)}
+    write_json(pdir / "params.json", params)
+    cdig = cells_digest(cells)
+    inputs = {"cells": cdig, "bam": file_fingerprint(a.bam), "snps": file_fingerprint(a.snps), "phased": bool(a.phased),
+              "vcf_sample": vcf_sample, "barcode_map": file_fingerprint(a.barcode_map), "cb_tag": a.cb_tag,
+              "umi_tag": a.umi_tag, "binsize": a.binsize, "min_mapq": a.min_mapq, "min_bq": a.min_bq}
+    write_done(pdir, {"format": DONE_FORMAT, "version": __version__, "chrom": a.chrom, "cells": cdig,
+                      "n_cells": len(cells), "layers": {"cdna": {"files": PARTIAL_FILES, "inputs": inputs}}})
+    _log(f"alleles-cdna {a.chrom}: reads {ctr['n_reads']}, of listed cells {mapped} (via the map "
+         f"{ctr['n_mapped_via_map']}), with a SNP {ctr['n_reads_with_snp']}, UMI x SNP calls {len(cu)}, UMI votes "
+         f"{counts['n_umi_votes']}, {params['seconds']} s -> {pdir}")
+    return 0
+
+
+def cmd_merge_cdna(a):
+    from .cdna import merge_cdna
+    s = merge_cdna(a.out, a.chroms.split(",") if a.chroms else None, log=_log)
+    _log(json.dumps({k: v for k, v in s.items() if k != "params"}, default=str))
+    return 0
+
+
 # ----------------------------------------------------------------------------------------------- parser
 def build_parser():
     p = argparse.ArgumentParser(prog="scphasedcn", description=__doc__)
@@ -597,6 +687,37 @@ def build_parser():
                         "have no finished partial; they are listed as `missing` in summary.json (default: fail and "
                         "list them)")
     s.set_defaults(func=cmd_merge)
+
+    s = sub.add_parser("alleles-cdna", help="cDNA allele layer, one chromosome: UMI-collapsed allele counts and per-UMI "
+                                            "haplotype votes at the DNA's het SNPs from the cDNA genome BAM of the same "
+                                            "nuclei (then `merge-cdna`; see scphasedcn.cdna)")
+    s.add_argument("--bam", required=True, help="cDNA genome BAM (spliced alignments; cell barcode and UMI tags)")
+    s.add_argument("--index", help=".bai / .csi to use instead of the one next to the BAM")
+    s.add_argument("--allow-stale-index", action="store_true", help="use an index older than the BAM with a warning")
+    s.add_argument("--snps", required=True, help="the het SNP VCF of the DNA extraction (same selection, bgzip + tabix)")
+    s.add_argument("--phased", action="store_true", help="read the phase (GT | and PS): needed for haplotype votes")
+    s.add_argument("--vcf-sample", help="sample column of --snps (required when the VCF has several samples)")
+    s.add_argument("--barcodes", required=True, help="the DNA cell list (ATAC barcodes, one per line; an RNA-space list "
+                                                     "is translated with --barcode-map)")
+    s.add_argument("--barcode-map", help="TSV with columns atac_barcode, rna_barcode: translates the cDNA reads' GEX "
+                                         "barcodes to the ATAC barcodes of the DNA cells")
+    s.add_argument("--out", required=True, help="output directory (partials_cdna/<chrom>/ is created; may be the DNA "
+                                                "extraction directory, whose outputs are not touched)")
+    s.add_argument("--chrom", required=True)
+    s.add_argument("--umi-tag", required=True, help="UMI tag of the BAM; no default because pipelines differ (e.g. UB = "
+                                                    "corrected, UR = raw UMIs)")
+    s.add_argument("--cb-tag", default="CB", help="cell barcode tag (default CB)")
+    s.add_argument("--binsize", type=int, default=100_000,
+                   help="bin of the vote units: one vote per cell x UMI x (phase set, bin) (default 100000 = the unit of "
+                        "the R function cdna_support())")
+    s.add_argument("--min-mapq", type=int, default=30); s.add_argument("--min-bq", type=int, default=10)
+    s.set_defaults(func=cmd_alleles_cdna)
+
+    s = sub.add_parser("merge-cdna", help="merge the cDNA partials into alleles_cdna.h5ad, cdna_votes.tsv.gz and "
+                                          "summary_cdna.json (the DNA outputs of the directory are not touched)")
+    s.add_argument("--out", required=True, help="the --out directory of alleles-cdna")
+    s.add_argument("--chroms", help="comma list (default: every finished partial)")
+    s.set_defaults(func=cmd_merge_cdna)
     return p
 
 

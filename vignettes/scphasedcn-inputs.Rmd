@@ -233,3 +233,24 @@ Multiplets (barcodes holding more than one nucleus) inflate calls; pass a per-ce
 `multiplets` (a table `cell, prob`, or any form `multiplet_table()` reads) to leave them out of the null (prob > 0.5)
 and, in tumour mode, of the clone discovery and the clone pseudobulks (prob above the `multiplet_prob` option, 0.9 by
 default).
+
+## 5. cDNA alleles (optional, tumour mode)
+
+SPLONGGET also gives long-read cDNA of the same nuclei. Its allele counts are an independent check of the allelic
+clone events of tumour mode (`cdna_support()`, `call_scn.R --cdna`; see the outputs vignette). The extractor command
+`scphasedcn alleles-cdna` (one chromosome) + `scphasedcn merge-cdna` restores this channel, which was removed from the
+extractor before 0.1.0. Run it on the genome-aligned, deduplicated cDNA BAM with the SNP VCF of the DNA extraction and
+the same cell whitelist; the cDNA barcodes are in RNA space, so give the GEX -> ATAC map:
+
+```bash
+for c in $(echo chr{1..22} chrX); do
+  scphasedcn alleles-cdna --bam cdna.genome.dedup.bam --snps het_phased.vcf.gz --phased \
+      --barcodes barcodes.tsv.gz --barcode-map barcode_mapping.tsv --umi-tag UB --chrom $c --out results/sample/cdna
+done
+scphasedcn merge-cdna --out results/sample/cdna
+```
+
+`--umi-tag` has no default (pipelines differ: e.g. `UB` corrected, `UR` raw UMIs). The output directory holds
+`alleles_cdna.h5ad` (UMI-collapsed allele counts per cell x SNP, the layout of `alleles_dna.h5ad`) and
+`cdna_votes.tsv.gz` (one haplotype vote per cell x UMI x unit, unit = phase set x 100 kb bin). The DNA outputs are
+never touched.

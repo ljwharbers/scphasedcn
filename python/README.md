@@ -74,6 +74,35 @@ Options worth knowing:
   `missing` in `summary.json`. A partial directory without `DONE` is always reported. It also fails when the partials were extracted from different inputs (cells, bin size, BAM, SNP file, `--vote-ps`, masks: recorded in each
   partial's `DONE`). `--region` writes `partials/region_<chrom>_<start>-<end>`, which `merge` does not merge.
 
+`scphasedcn alleles-cdna` + `scphasedcn merge-cdna` (optional): the cDNA allele layer of the same nuclei, from a
+SPLONGGET cDNA BAM (genome-aligned, deduplicated, cell barcode in `CB`, UMI in a tag). This restores a channel of the
+pre-release extractor that was removed before 0.1.0; it is read only by the R function `cdna_support()`
+(tumour mode) and never changes the DNA outputs of the directory.
+
+```bash
+for c in $(echo chr{1..22} chrX); do       # one cluster job per chromosome
+  scphasedcn alleles-cdna --bam cdna.genome.dedup.bam --snps het_phased.vcf.gz --phased \
+      --barcodes barcodes.tsv.gz --barcode-map barcode_mapping.tsv --umi-tag UB --chrom $c --out results/sample/cdna
+done
+scphasedcn merge-cdna --out results/sample/cdna
+```
+
+- `--snps`: the same VCF as the DNA extraction (`cdna_support()` refuses a layer whose SNP table differs from that of
+  `alleles_dna.h5ad`). SNPs inside an intron gap (CIGAR `N`) of a spliced read are not observed.
+- `--umi-tag` is required (no default: pipelines differ; e.g. `UB` = corrected UMI, `UR` = raw UMI). A chromosome on
+  which no passing read with a cell barcode carries the tag stops with an error naming it.
+- Cell barcodes: the cDNA `CB` is in RNA-barcode space. With `--barcode-map` a read's barcode is translated to its
+  ATAC partner when the map lists it, and is looked up as is otherwise; the whitelist may be in either space.
+- UMI collapse: per cell x UMI x SNP the majority allele (ties dropped) gives one count to `alleles_cdna.h5ad`
+  (the layout of `alleles_dna.h5ad`: `X` = depth, `layers/AD` = alt count, the same `var`).
+- Votes: per cell x UMI x unit one haplotype vote (the majority over the UMI's phased SNP calls in the unit, ties
+  dropped), unit = phase set and `--binsize` bin (default 100 kb) of the SNP: `cdna_votes.tsv.gz` (`cell`, `chrom`,
+  `ps`, `bin_start`, `nA`, `nB`). The pre-release extractor filed one whole-UMI vote under the phase set of the UMI's
+  first SNP (dropping the UMI when that SNP was unphased); the two rules agree on UMIs within one unit.
+- Records kept: primary, not duplicate, not QC-fail, MAPQ >= `--min-mapq` (30); bases at `--min-bq` (10).
+- Output: `partials_cdna/<chrom>/` per chromosome; `merge-cdna` writes `alleles_cdna.h5ad`, `cdna_votes.tsv.gz` and
+  `summary_cdna.json` and refuses partials of different cells or inputs.
+
 Fragments whose start lies in the blacklist are flagged (`flags` bit 8) and left out of the depth layers (the
 "clean" fragments, `n_clean`), but their SNP observations stay in the allele counts and their `hap` / `ps` in the
 fragments table; the R caller's `votes_clean` parameter drops them from the molecule votes.
@@ -188,6 +217,21 @@ A merge writes the outputs of the layers its partials have and removes those of 
 | `--min-votes` | 1 | minimum voting sites to orient a block |
 | `--fill-unphased` | off | hets outside the blocks take the population phase |
 | `--block-tsv`, `--chrom-tsv` | - | per-block and per-contig report TSVs |
+
+`alleles-cdna` (one chromosome) and `merge-cdna`:
+
+| option | default | meaning |
+|---|---|---|
+| `--bam` | - | cDNA BAM (coordinate sorted, indexed; `CB` and a UMI tag) |
+| `--index`, `--allow-stale-index` | | as `extract` |
+| `--snps`, `--phased`, `--vcf-sample` | - | as `extract`; use the VCF of the DNA extraction |
+| `--barcodes`, `--barcode-map` | - | cell whitelist; GEX -> ATAC barcode map (see above) |
+| `--umi-tag` | required | UMI tag (`UB`, `UR`, ...) |
+| `--cb-tag` | `CB` | cell barcode tag |
+| `--chrom` | - | the chromosome |
+| `--binsize` | 100000 | bin of the vote unit (phase set x bin) |
+| `--min-mapq`, `--min-bq` | 30, 10 | as `extract` |
+| `--out` | - | output directory (`partials_cdna/<chrom>/`; `merge-cdna --out` the same directory, `--chroms` a comma list, default every finished partial) |
 
 `index-check`:
 

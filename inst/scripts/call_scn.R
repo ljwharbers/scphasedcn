@@ -17,13 +17,15 @@
 #          (normal: false_calls.tsv, false_events.tsv, expected_false.tsv, null_selection_check.tsv with --null-check),
 #          (tumour: clones.tsv, assignments.tsv, clone_segments.tsv, clone_profiles.tsv.gz, reference_pool.txt),
 #          scores.tsv.gz (--write-scores), features.tsv.gz (--write-features), result.rds, params.yaml, summary.tsv,
-#          session_info.txt (R and package versions), NOTES.md (with the command line of the run).
+#          session_info.txt (R and package versions), NOTES.md (with the command line of the run);
+#          tumour mode with --cdna: cdna_support.tsv (cdna_support(), one row per clone event) and a NOTES line with
+#          the realised null rate.
 
 defaults = list(sample = "", mode = "", dir = "", sex = "", events = "", config = "", caller_config = "", cell_meta = "",
                 cells = "", null_cells = "auto", multiplets = "", groups = "", control_regions = "", features = "",
                 centromeres = "", out = "", tag = "default", cores = 8, write_scores = FALSE, write_features = FALSE,
                 no_embedding = FALSE, null_check = FALSE, seed = "", n_draws = "", confirm_null = "", split_pass = "", phasing = "auto",
-                phase_span = "")
+                phase_span = "", cdna = "")
 usage = paste(
   "Single-cell copy-number caller (scphasedcn::call_scn) on one sample.",
   "",
@@ -73,6 +75,9 @@ usage = paste(
   "  --phase-span <bp>|auto|off  tumour mode: cap on the phase-set length (overrides the caller config's phase_span,",
   "                          default auto: 1e5 on the chromosomes with chromosome-scale phasing; a number caps every",
   "                          chromosome; off or Inf = no cap; normal mode ignores it)",
+  "  --cdna <h5ad>           tumour mode: cDNA allele layer of the same nuclei (alleles_cdna.h5ad of `scphasedcn",
+  "                          merge-cdna`, on the SNP VCF of the extraction): also run cdna_support() and write",
+  "                          cdna_support.tsv next to clone_segments.tsv",
   "  --version               print the package version and exit",
   "Options take their value as --key value or --key=value; a misspelt, repeated or incomplete option stops the run.",
   sep = "\n")
@@ -123,6 +128,8 @@ if (!nzchar(a$mode) && nzchar(stype) && !tolower(stype) %in% c("normal", "tumour
 mode = tolower(trimws(if (nzchar(a$mode)) a$mode else if (nzchar(stype)) stype else "normal"))
 if (identical(mode, "tumor")) mode = "tumour"
 if (!mode %in% c("normal", "tumour")) fail("--mode must be normal or tumour")
+if (nzchar(a$cdna) && mode != "tumour") fail("--cdna needs tumour mode (cDNA support is computed for clone events only)")
+if (nzchar(a$cdna) && !file.exists(a$cdna)) fail("--cdna: no cDNA allele layer at ", a$cdna)
 if (!a$phasing %in% c("auto", "chromosome", "block", "loo", "mirrored")) fail("--phasing must be auto, chromosome, block, loo or mirrored")
 sex = if (nzchar(a$sex)) a$sex else s$sex
 if (!is.null(sex)) sex = tryCatch(scphasedcn:::check_sex(sex, "--sex"), error = function(e) fail(conditionMessage(e)))
@@ -163,6 +170,8 @@ null_cells = if (nc %in% c("auto", "features", "select")) nc else split_list(nc)
 mult = split_list(a$multiplets)
 ctrl = if (nzchar(a$control_regions)) fread(a$control_regions) else NULL
 cli_log("call_scn: sample ", s$name, ", mode ", mode, ", dir ", dir, ", out ", out)
+# --cdna: the SNP tables of the DNA and cDNA allele layers must match; checked before the caller runs
+if (nzchar(a$cdna)) invisible(tryCatch(scphasedcn:::cdna_check_inputs(dir, a$cdna), error = function(e) fail(conditionMessage(e))))
 
 # with --features the feature step is skipped: its inputs (sex, centromeres) are not passed
 pre = nzchar(a$features)
@@ -176,7 +185,33 @@ print(res)
 args = commandArgs(trailingOnly = TRUE)
 args = ifelse(grepl("^[A-Za-z0-9_./:=,+@%-]+$", args), args, shQuote(args))
 res$notes = c(res$notes, paste("command: Rscript call_scn.R", paste(args, collapse = " ")))
+cds = NULL
+cdna_err = NULL
+if (nzchar(a$cdna)) {
+  # a failure here keeps the caller's result: it is written with a note, then the script exits with an error
+  cds = tryCatch(cdna_support(res, dir, a$cdna), error = function(e) e)
+  if (inherits(cds, "error")) {
+    cdna_err = conditionMessage(cds); cds = NULL
+    res$notes = c(res$notes, paste("cDNA support failed:", cdna_err))
+  } else print(cds)
+}
+if (!is.null(cds)) {
+  nr = cds$null_rates
+  res$notes = c(res$notes, sprintf("cDNA support (cdna_support.tsv): %s; realised null rate at alpha %g per tile class: %s",
+                                   if (nrow(cds$events)) paste(sprintf("%s %d", names(table(cds$events$outcome)),
+                                                                       as.integer(table(cds$events$outcome))), collapse = ", ") else "no events",
+                                   cds$params$alpha,
+                                   if (nrow(nr)) paste(sprintf("%g Mb %s (%d tiles%s)", nr$null_size / 1e6,
+                                                               ifelse(is.na(nr$rate_tested), "NA", sprintf("%.3f", nr$rate_tested)),
+                                                               nr$n_tiles, ifelse(nr$established, "", ", not established")),
+                                                       collapse = "; ") else "none"))
+}
 files = write_scphasedcn(res, out, write_scores = isTRUE(a$write_scores), write_features = isTRUE(a$write_features),
                          session_info = TRUE)
+if (!is.null(cds)) {
+  fwrite(cds$events, file.path(out, "cdna_support.tsv"), sep = "\t")
+  files = c(files, file.path(out, "cdna_support.tsv"))
+}
+if (nzchar(a$cdna) && is.null(cds)) fail("--cdna: cdna_support() failed (the caller's result is written to ", out, "): ", cdna_err)
 print(scphasedcn_summary(res))
 cli_log("wrote ", length(files), " files to ", out, " (", round(as.numeric(difftime(Sys.time(), t0, units = "mins")), 1), " min)")
